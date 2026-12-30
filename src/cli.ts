@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 import { spawn } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const VERSION = "0.1.0";
@@ -157,6 +157,72 @@ function explainCommand(args: string[], io: CliIo): number {
   return 1;
 }
 
+function initCiCommand(args: string[], io: CliIo): number {
+  const positional = args.filter((arg) => !arg.startsWith("-"));
+  const target = resolve(positional[0] ?? ".");
+  const source = resolve(HERE, "..", "ci");
+  if (!existsSync(source)) {
+    io.stderr(`cadence: CI engine sources not found next to the package (${source})\n`);
+    return 1;
+  }
+  const engineDir = join(target, "ci", "cadence");
+  mkdirSync(engineDir, { recursive: true });
+  cpSync(source, engineDir, {
+    recursive: true,
+    // The reference README lives in the Cadence repository; consumer repos keep
+    // only code and their own short config so repository policy checks do not
+    // see rule-bearing markdown.
+    filter: (path) =>
+      !path.includes("__pycache__") &&
+      !path.endsWith(".pyc") &&
+      !path.endsWith("README.md") &&
+      !path.endsWith("workflow.forgejo.yml"),
+  });
+  const written: string[] = [`ci/cadence/ (${readdirCount(engineDir)} files)`];
+  const wrapper = join(target, "ci", "run.mjs");
+  if (!existsSync(wrapper)) {
+    writeFileSync(
+      wrapper,
+      `#!/usr/bin/env node\n// Cadence CI entrypoint; app configuration lives in ci/cadence.config.mjs.\nimport { runCli } from "./cadence/engine.mjs";\n\nrunCli(process.argv.slice(2))\n  .then((code) => process.exit(code))\n  .catch((error) => {\n    console.error(\`cadence-ci: \${error.stack ?? error.message}\`);\n    process.exit(1);\n  });\n`,
+    );
+    written.push("ci/run.mjs");
+  }
+  const config = join(target, "ci", "cadence.config.mjs");
+  if (!existsSync(config)) {
+    writeFileSync(
+      config,
+      `import { defineConfig } from "./cadence/index.mjs";\n\nexport default defineConfig({\n  name: ${JSON.stringify(basename(target))},\n  // e2e: { groups: { ... } }        // curated browser smoke map\n  // backendImpact: { sourceDirs: [...] } // Python coverage impact map\n});\n`,
+    );
+    written.push("ci/cadence.config.mjs");
+  }
+  const workflow = join(target, ".forgejo", "workflows", "ci.yml");
+  if (!existsSync(workflow)) {
+    mkdirSync(dirname(workflow), { recursive: true });
+    const template = readFileSync(join(source, "workflow.forgejo.yml"), "utf8").replaceAll(
+      "__CACHE_NAME__",
+      basename(target).replace(/[^a-zA-Z0-9_-]+/g, "-"),
+    );
+    writeFileSync(workflow, template);
+    written.push(".forgejo/workflows/ci.yml");
+  }
+  io.stdout(`Cadence CI installed in ${target}\n`);
+  for (const item of written) io.stdout(`  wrote ${item}\n`);
+  io.stdout("Next: edit ci/cadence.config.mjs if the repository layout differs from frontend/ + backend/, and point the workflow at your runner label.\n");
+  return 0;
+}
+
+function readdirCount(directory: string): number {
+  let count = 0;
+  const walk = (value: string) => {
+    for (const entry of readdirSync(value, { withFileTypes: true })) {
+      if (entry.isDirectory()) walk(join(value, entry.name));
+      else count += 1;
+    }
+  };
+  walk(directory);
+  return count;
+}
+
 function doctorCommand(args: string[], io: CliIo): number {
   const asJson = args.includes("--json");
   const cwd = process.cwd();
@@ -210,6 +276,7 @@ Usage:
   cadence run [playwright args...] [--report <path>]   Run the suite through Playwright's runner
   cadence explain [report.json] [--json]               Summarise the last run's failures
   cadence doctor [--json]                              Check the local setup
+  cadence init-ci [dir]                                Install the generic CI engine and starter config
   cadence version
 
 The runtime is opt-in per spec: import { test, expect } from "@infrasynth/cadence".
@@ -230,6 +297,8 @@ async function main(): Promise<number> {
       return explainCommand(args, io);
     case "doctor":
       return doctorCommand(args, io);
+    case "init-ci":
+      return initCiCommand(args, io);
     case "version":
     case "--version":
     case "-v":

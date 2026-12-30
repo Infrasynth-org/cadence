@@ -127,6 +127,25 @@ An E2E build exposes the bridge (see `calliope/frontend/src/main.tsx`, where the
 - A real reload is the right hammer for a spec that exists to test boot-time behaviour; attach a request listener or mark it to use `page.goto` with a hard navigation — Cadence will not silently pretend a soft navigation is a reload.
 - The runtime is tested against Calliope's 187-spec suite; the unit surface (`expect`, bridge contract, CLI) should be covered by its own suite as it grows.
 
+## CI toolkit
+
+Cadence also ships a generic, config-driven CI engine in [`ci/`](ci/README.md):
+one job, a dependency DAG of gates, coverage-context test impact analysis for
+Python, affected browser-smoke selection, persistent dependency/mypy/test-DB
+caches and a compact report. It auto-detects the common `frontend/` +
+`backend/` (+ `collab/`) layout and needs no npm dependencies; anything
+specific is declared in `ci/cadence.config.mjs`.
+
+```bash
+npx @infrasynth/cadence init-ci
+```
+
+writes `ci/cadence/`, `ci/run.mjs`, a starter `ci/cadence.config.mjs` and an
+example `.forgejo/workflows/ci.yml`. The workflow just runs `node ci/run.mjs`.
+`--dry-run`, `--self-check` and `--all` work locally. See
+[`ci/README.md`](ci/README.md) for the config reference, impact maps, cache
+recipes and scheduler.
+
 ## Development
 
 ```bash

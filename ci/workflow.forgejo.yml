@@ -1,0 +1,43 @@
+name: CI
+
+# Generic Cadence CI workflow. Edit the runner label, cache path and any
+# private-package registry steps for the repository. The engine auto-detects
+# the frontend/ + backend/ (+ collab/) layout; add ci/cadence.config.mjs for
+# your own gates, e2e impact map and backend impact map.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+    inputs:
+      force_all:
+        description: Run every half regardless of the changed files
+        type: boolean
+        default: false
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CI_CACHE: /cache/__CACHE_NAME__
+  CI_EVENT: ${{ github.event_name }}
+  CI_BASE_REF: origin/${{ github.base_ref }}
+  CI_BEFORE: ${{ github.event.before }}
+  CI_FORCE_ALL: ${{ inputs.force_all }}
+
+jobs:
+  verify:
+    name: Verify
+    runs-on: cadence
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+      - name: Verify
+        run: node ci/run.mjs
