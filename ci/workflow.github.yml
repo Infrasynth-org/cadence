@@ -1,0 +1,46 @@
+name: CI
+
+# Generic Cadence CI workflow. GitHub-hosted runners have no persistent disk:
+# the cache paths here speed up a single job, while a self-hosted runner can
+# keep CI_CACHE on a persistent volume. Edit the cache path and add registry
+# setup for private packages.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+    inputs:
+      force_all:
+        description: Run every half regardless of the changed files
+        type: boolean
+        default: false
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CI_CACHE: /home/runner/.cache/cadence
+  CI_EVENT: ${{ github.event_name }}
+  CI_BASE_REF: origin/${{ github.base_ref }}
+  CI_BEFORE: ${{ github.event.before }}
+  CI_FORCE_ALL: ${{ inputs.force_all }}
+
+jobs:
+  verify:
+    name: Verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24
+      - name: Verify
+        run: node ci/run.mjs

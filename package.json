@@ -1,7 +1,7 @@
 {
-  "name": "@infrasynth/cadence",
-  "version": "0.1.3",
-  "description": "Cadence \u2014 a fast, agent-native runtime for browser tests. Persistent app session, in-page actions, instant assertions, machine-readable failures.",
+  "name": "@infrasynth-org/cadence",
+  "version": "0.2.0",
+  "description": "Browser-test runtime with a shared page, in-page assertions and a config-driven CI engine.",
   "type": "module",
   "license": "MIT",
   "engines": {
@@ -46,5 +46,25 @@
     "@playwright/test": "1.64.1",
     "@types/node": "^26.6.5",
     "typescript": "~5.9.3"
+  },
+  "homepage": "https://github.com/Infrasynth-org/cadence#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Infrasynth-org/cadence.git"
+  },
+  "bugs": {
+    "url": "https://github.com/Infrasynth-org/cadence/issues"
+  },
+  "keywords": [
+    "playwright",
+    "browser-tests",
+    "e2e",
+    "testing",
+    "ci",
+    "test-impact-analysis"
+  ],
+  "author": "Infrasynth",
+  "publishConfig": {
+    "access": "public"
   }
 }

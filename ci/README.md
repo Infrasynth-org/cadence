@@ -15,7 +15,7 @@ engine and the presets contain no repository names or paths.
 From an installed Cadence package:
 
 ```bash
-npx @infrasynth/cadence init-ci
+npx @infrasynth-org/cadence init-ci
 # or, in this repository while developing:
 node dist/cli.js init-ci /path/to/repo
 ```

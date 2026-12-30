@@ -1,7 +1,7 @@
 /**
  * Cadence — a fast runtime for Playwright-authored browser tests.
  *
- *   import { test, expect } from "@infrasynth/cadence";
+ *   import { test, expect } from "@infrasynth-org/cadence";
  *
  * The test body is unchanged; the engine boots the app once per worker,
  * resets state between tests, drives real input events and asserts through

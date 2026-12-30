@@ -3,7 +3,7 @@
  * the real Playwright object. A symbol keeps it invisible to application code
  * and to Playwright's own checks.
  */
-export const RAW = Symbol.for("@infrasynth/cadence.raw");
+export const RAW = Symbol.for("@infrasynth-org/cadence.raw");
 
 export function rawOf<T = unknown>(value: unknown): T | undefined {
   if (value && (typeof value === "object" || typeof value === "function") && RAW in value) {

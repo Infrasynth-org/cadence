@@ -1,11 +1,23 @@
 # Cadence
 
-**A fast, agent-native runtime for browser tests.**
+Cadence runs Playwright-style browser tests in one live page per worker and ships a config-driven CI engine for the repository that uses it. The runtime and the CI toolkit are MIT licensed and live in this repository.
 
-Cadence runs Playwright-authored specs without paying Playwright's heaviest costs: a fresh page load for every test and actionability waits for every click. One browser page stays alive per worker; the app is mounted once, state is reset like a reload, navigation goes through the app's own router, and plain clicks dispatch directly to the control the test named. The test code stays ordinary Playwright-style TypeScript.
+- **Runtime** — a small layer over Playwright that keeps the app mounted between tests, resets state like a reload, and executes clicks and assertions in the page.
+- **CI toolkit** — one job, a dependency graph of gates, affected-test selection, persistent caches, and a JSON summary. It installs into any repository with `init-ci`.
+
+## Quick start
+
+```bash
+npm install -D @infrasynth-org/cadence
+npx @infrasynth-org/cadence init-ci
+```
+
+`init-ci` writes `ci/cadence/`, `ci/run.mjs`, a starter `ci/cadence.config.mjs`, and a workflow file (`.forgejo/workflows/ci.yml` on Forgejo, `.github/workflows/ci.yml` on GitHub). Commit those files and run `node ci/run.mjs` on a runner with Node 20 or newer.
+
+For browser tests, install the runtime as a dev dependency and change each spec's import:
 
 ```ts
-import { test, expect } from "@infrasynth/cadence";
+import { test, expect } from "@infrasynth-org/cadence";
 
 test("a workspace member cannot open billing", async ({ page }) => {
   await page.goto("/login");
@@ -17,56 +29,58 @@ test("a workspace member cannot open billing", async ({ page }) => {
 });
 ```
 
-The only change from a Playwright spec is the import. `test.use`, `test.describe`, hooks, retries, projects, `--grep`, `--shard` and the browser engine are still Playwright's.
+`test.use`, `test.describe`, hooks, retries, projects, `--grep`, `--shard` and the browser engine still come from Playwright.
 
-## Why it is fast
+## Browser runtime
 
-| Cost in a classic Playwright suite | What Cadence does |
+### Why the runtime is faster
+
+| Cost in a plain Playwright suite | Cadence's approach |
 | --- | --- |
-| A full document load, bundle boot and mock-backend start for every test | Boots the app once per worker; each test clears cookies/storage, resets mock state and mounts in place (≈20× cheaper) |
-| `page.goto()` reloads the bundle | Navigates through the app router; chunks stay warm |
-| Every action waits for animation stability and hit-testing | Plain controls receive the event directly; menus, sliders, drag surfaces and position/modifier clicks use the real pointer |
-| Every assertion polls over one or more round-trips | Assertions poll Playwright's own selector engine in Node with 10ms steps, and skip retries once true |
-| Continuous tracing taxes passing tests | Trace off by default; a screenshot, page HTML, console errors and the URL are attached on failure |
-| `expect` failures only say "timed out" | Failures include expected/received, locator, URL, DOM excerpt and a copy-paste repro command |
+| A document load, bundle boot and mock-backend start for every test | One page per worker; each test clears cookies and storage, resets mocks and mounts in place |
+| `page.goto()` reloads the bundle | Navigates through the app router; loaded chunks stay in memory |
+| Every action waits for animation stability and hit testing | Plain controls receive the event directly; menus, sliders, drag surfaces and modified/positioned clicks still use the real pointer |
+| Each assertion polls across round trips | Assertions poll Playwright's selector engine in Node and stop on the first match |
+| Tracing runs for every test | Trace is off by default; on failure Cadence records a screenshot, page HTML, console errors and the URL |
+| A failed `expect` reports only a timeout | Failures include expected and received values, the locator, URL, DOM excerpt and a copy-paste repro command |
 
-On Calliope (187 browser tests, 46 spec files) the full suite runs in **141.6s wall / 543s worker at 3.84× parallelism** with 4 workers on a 12-core dev host: 187 passed, no retries. Tests take 0.2–3s on average; the slowest review flow takes ~11s. For comparison, the previous Playwright suite that reloaded the app per test took 13m55s on the CI runner. The same 187 tests take **9.6 min wall / 2215s worker at 3.86×** on the 4-core arm64 CI runner (about four times slower per core than the dev host). That is why the pipeline runs affected-area smoke specs on pull requests and the complete suite on main pushes and nightly. A one-area smoke PR (one brand-kit spec, three tests, plus all static gates) measured **110.8s** end to end on that runner; the old suite on that runner is what it replaces, not a like-for-like benchmark.
+On Calliope (187 browser tests, 46 spec files), the full suite runs in **141.6s wall time** on a 12-core development host with four workers. On the four-core arm64 CI runner the same 187 tests take **9.6 minutes** at 3.86× parallel efficiency. The earlier Playwright suite that loaded a fresh page per test took **13m55s** on that runner. The CI engine runs one or two affected specs for a normal pull request and the full suite on the nightly schedule.
 
-## In-app bridge
+### The in-app bridge
 
-For soft navigation and state reset Cadence asks the app for a tiny test-only control surface. In an e2e build expose:
+Soft navigation and state reset use a test-only surface on `window`:
 
 ```ts
 window.__cadence = {
   ready: true,
   reset(entryPath),   // unmount React, clear caches, reset module-level mock stores
-  open(path),         // mount fresh at a route (keep storage/mock data)
+  open(path),         // mount fresh at a route (keep storage and mock data)
   reload(),           // remount at the current route (what a reload keeps)
 };
 ```
 
-See `calliope/frontend/src/e2e/cadence-bridge.ts` for a complete production example. The bridge must only be compiled for the test build (`VITE_E2E=true`); Cadence works without it by falling back to a fresh page per test, but loses the speed and state-reset advantages.
+Expose it only in an e2e build (`VITE_E2E=true`), so the production bundle drops it. Without the bridge Cadence falls back to a fresh page per test: tests still run, but they lose the shared-page speed.
 
-What a correct bridge has to do (these are the things that bite):
+A working bridge has to handle these details:
 
-- **Rehydrate module stores from storage on every soft navigation.** A test seeds `localStorage` and calls `page.goto()`; a real reload would re-read it. Module-level maps/caches must be rebuilt from `localStorage` and re-seeded like a cold boot.
-- **Reset in-memory-only stores and caches** between tests (`reset`), including caches hidden in libraries.
-- **Seed boot-time storage** (locale, theme) before mount, exactly as the app's bootstrap does; otherwise a locale provider and a locale bridge can fight over an unauthenticated `PATCH`.
-- **Reset page state a fresh context would reset** — viewport, `emulateMedia`, pointer position, scroll.
-- **Do not clear storage on `open`/`reload`** — only on `reset`. Storage carries persistence across navigation, which is what tests of "survives a reload" assert.
-- **Do not let the previous route's effects run against the next state.** React can render the router's previous match for one commit after a remount. If that route starts work on mount (for example a login page that auto-starts a federated redirect), guard it on the router being at the current URL; otherwise a stale render starts a second redirect with no return path and races the real navigation. Calliope's `login.tsx` guards its IAM auto-start this way, and `reset()`/`open()` clear caches before mounting so the next render is built from the seeded state.
+- Rebuild module-level stores and caches from `localStorage` on every soft navigation. A test that seeds storage and calls `page.goto()` expects the next route to read that state.
+- Clear in-memory stores and library caches in `reset()`.
+- Seed boot-time storage (locale, theme) before mounting, the same way the app's bootstrap does.
+- Reset viewport, `emulateMedia`, pointer position and scroll.
+- Clear storage only in `reset()`, never in `open()` or `reload()`. Tests use storage to prove state survives a reload.
+- Guard route effects that run on mount. React can render the previous route for one commit after a remount; a route that starts a redirect on mount can race the real navigation. Check that the router is at the current URL before starting the effect.
 
-## Which action path runs
+### Which action path runs
 
-- **Plain left click** (no position/modifiers): dispatched to the resolved element through real pointer events and the element's native `click()`, so form submits, checkbox toggles, link navigation and React handlers all work, and a closing popover cannot swallow the click.
-- **Everything else** — `position`, modifiers, right button, double click, Radix menus/options/comboboxes, sliders, timeline clips/lanes, canvases: real Playwright actionability through the real mouse, because those need stable layout, pointer capture or hit-testing.
-- **`fill`**: Playwright's native fill (with a fast visibility/enabled/editable wait).
-- **`press`/`type`**: focused via the element, then real keyboard events.
-- **`expect`**: `toBeVisible`, `toBeHidden`, `toBeAttached`, `toHaveCount`, `toHaveText`, `toContainText`, `toHaveAttribute`, `toHaveValue`, `toHaveCSS`, `toBeEnabled`, `toBeDisabled`, `toBeChecked`, `toBeFocused`, `toBeInViewport`, `toHaveURL`, `toHaveTitle`; anything else falls through to Playwright's own matcher on the underlying locator.
+- **Plain left click** (no modifiers or position): Cadence dispatches real pointer events to the resolved element and calls its native `click()`. Form submits, checkbox toggles, link navigation and React handlers all work, and a closing popover cannot swallow the event.
+- **Everything else** — `position`, modifier keys, right click, double click, Radix menus and comboboxes, sliders, timeline clips, canvases: Playwright's normal actionability path through the real mouse.
+- **`fill`**: Playwright's fill with a visibility, enabled and editable wait.
+- **`press`/`type`**: focus the element, then send real keyboard events.
+- **`expect`**: `toBeVisible`, `toBeHidden`, `toBeAttached`, `toHaveCount`, `toHaveText`, `toContainText`, `toHaveAttribute`, `toHaveValue`, `toHaveCSS`, `toBeEnabled`, `toBeDisabled`, `toBeChecked`, `toBeFocused`, `toBeInViewport`, `toHaveURL`, `toHaveTitle`. Other matchers fall through to Playwright's own matcher on the locator.
 
-## Agent interface
+### Reports and CLI
 
-Every run writes `.cadence/last-run.json` (`CADENCE_REPORT_PATH` overrides it) and prints a compact scoreboard:
+Every run writes `.cadence/last-run.json` (override with `CADENCE_REPORT_PATH`) and prints a scoreboard:
 
 ```json
 {
@@ -77,30 +91,30 @@ Every run writes `.cadence/last-run.json` (`CADENCE_REPORT_PATH` overrides it) a
   "counts": { "total": 187, "passed": 187, "failed": 0, "flaky": 0, "skipped": 0 },
   "slowest": [{ "durationMs": 10900, "title": "…", "file": "e2e/review-proposal-link.spec.ts", "line": 98 }],
   "failures": [{
-    "file": "e2e/review.spec.ts", "line": 17, "title": "…",
+    "file": "e2e/review.spec.ts",
+    "line": 17,
+    "title": "…",
     "errors": ["Cadence assertion failed: expect(getByRole('heading', { name: 'Decisiones anteriores' })).toBeVisible\n  Expected: visible\n  Received: not visible (0 matches)\n  URL: http://localhost:5173/review/…"],
     "url": "http://localhost:5173/review/…",
     "reproduce": "pnpm exec cadence run e2e/review.spec.ts -g \"…\""
-  }],
-  "slowest": [], "flaky": [], "tests": []
+  }]
 }
 ```
 
-CLI:
-
-```
+```text
 cadence run [playwright args...] [--report <path>]   run through Playwright's runner
-cadence explain [report.json] [--json]               the last run's failures, short
+cadence explain [report.json] [--json]               summarise the last run's failures
 cadence doctor [--json]                              check the local setup
+cadence init-ci [dir]                                install the CI engine and starter config
 cadence version
 ```
 
-`CADENCE_NDJSON=1` streams one JSON line per finished test for a live agent loop.
+Set `CADENCE_NDJSON=1` to stream one JSON line per finished test.
 
-## Install and configure
+### Install and configure
 
 ```bash
-pnpm add -D @infrasynth/cadence   # Forgejo npm registry
+npm install -D @infrasynth-org/cadence
 ```
 
 `playwright.config.ts`:
@@ -111,50 +125,50 @@ import { defineConfig } from "@playwright/test";
 export default defineConfig({
   testDir: "./e2e",
   workers: Number(process.env.E2E_WORKERS) || 4,
-  reporter: [["list"], ["@infrasynth/cadence/reporter"]],
+  reporter: [["list"], ["@infrasynth-org/cadence/reporter"]],
   use: { baseURL: "http://localhost:5173", locale: "es-ES", trace: "off" },
 });
 ```
 
-An E2E build exposes the bridge (see `calliope/frontend/src/main.tsx`, where the dynamic import is behind `import.meta.env.VITE_E2E === "true"`, so a production bundle tree-shakes it).
-
-## Limits and honest caveats
-
-- Soft navigation cannot reproduce **module-level side effects that a document reload would reset** (e.g. a lazily loaded chunk's request timing, a module-time cache, an inline pre-paint script that runs before the bundle). Tests that assert on network request order/asset loading get a real document load by attaching a `request`/`response` listener — Cadence detects that listener and does a real navigation for that test.
-- The page's JS realm is shared across tests. Anything a test writes on `window` that is not reset by the bridge or `reset()` can leak to the next test on the same worker. Prefer state in storage or mock stores; keep the bridge honest.
-- The bridge is app-specific by design. Writing it is the app's job; Cadence does not monkey-patch React internals.
-- `test.describe.configure({ mode: 'serial' })` on a shared page is fine, but tests that call `page.close()` are not supported on the shared page.
-- A real reload is the right hammer for a spec that exists to test boot-time behaviour; attach a request listener or mark it to use `page.goto` with a hard navigation — Cadence will not silently pretend a soft navigation is a reload.
-- The runtime is tested against Calliope's 187-spec suite; the unit surface (`expect`, bridge contract, CLI) should be covered by its own suite as it grows.
+The e2e build exposes the bridge. In a Vite app the dynamic import sits behind `import.meta.env.VITE_E2E === "true"`, so production drops the bridge from the bundle.
 
 ## CI toolkit
 
-Cadence also ships a generic, config-driven CI engine in [`ci/`](ci/README.md):
-one job, a dependency DAG of gates, coverage-context test impact analysis for
-Python, affected browser-smoke selection, persistent dependency/mypy/test-DB
-caches and a compact report. It auto-detects the common `frontend/` +
-`backend/` (+ `collab/`) layout and needs no npm dependencies; anything
-specific is declared in `ci/cadence.config.mjs`.
+The CI engine in [`ci/`](ci/README.md) runs in one job and reads `ci/cadence.config.mjs`. It provides:
 
-```bash
-npx @infrasynth/cadence init-ci
-```
+- a **dependency DAG** of gates with CPU slot accounting, live logs and failure skipping;
+- **affected-test selection** for browser specs and for Python backends via a coverage-context function map;
+- persistent caches for pnpm, uv, mypy, ESLint and the migrated SQLite test schema;
+- **rules and presets** for the common `frontend/` + `backend/` (+ `collab/`) layout, with custom gates for anything else;
+- a `.ci-logs/summary.json` report with per-gate timings and failing commands.
 
-writes `ci/cadence/`, `ci/run.mjs`, a starter `ci/cadence.config.mjs` and an
-example `.forgejo/workflows/ci.yml`. The workflow just runs `node ci/run.mjs`.
-`--dry-run`, `--self-check` and `--all` work locally. See
-[`ci/README.md`](ci/README.md) for the config reference, impact maps, cache
-recipes and scheduler.
+Measured on the same four-core runner with Calliope:
+
+- selected backend pull request: **24.8s** (10 test targets, 15 tests in 13.9s, conformance 24.6s)
+- main push with full backend suite, impact-map rebuild and test-DB template: **129s**
+- dependency or configuration change with full unit tests and lint: **132–164s**
+- complete 187-test browser suite: **~9.6 minutes** (nightly or forced run)
+
+`ci/README.md` documents config fields, impact maps, cache recipes and the scheduler. `node ci/run.mjs --dry-run` prints the plan without running gates; `--self-check` validates the config and maps.
+
+## Limits
+
+- Soft navigation cannot reproduce module-level side effects that a document load would reset, such as a lazily loaded chunk's request timing, a module-time cache or an inline prepaint script. A test that asserts on network order or asset loading gets a real document load by attaching a `request` or `response` listener; Cadence detects that listener and performs a hard navigation for that test.
+- The page's JavaScript realm is shared across tests. Anything a test writes on `window` that the bridge or `reset()` does not clear can leak to the next test on the same worker.
+- The bridge is app-specific. Cadence does not patch React internals.
+- `test.describe.configure({ mode: "serial" })` works on the shared page. Tests that call `page.close()` do not.
+- A spec that tests boot behaviour should force a hard navigation with a request listener or `page.goto`; Cadence does not treat a soft navigation as a reload.
+- The CI presets cover pnpm + uv + Django/Vitest/Playwright layouts. Other stacks declare their own `halves` and `gates`.
 
 ## Development
 
 ```bash
-pnpm install
-pnpm build
-pnpm test
+npm install
+npm run build
+npm test
 ```
 
-`src/`: `session.ts` (worker session, state reset, soft navigation, page patching), `fast-locator.ts` (action routing and the synthetic click path), `expect.ts` (fast matchers and failures), `test.ts` (Playwright fixture), `reporter.ts` (scoreboard + JSON), `cli.ts`, `config.ts`.
+`src/` contains `session.ts` (worker session, state reset, soft navigation, page patching), `fast-locator.ts` (action routing and the direct click path), `expect.ts` (matchers and failures), `test.ts` (the Playwright fixture), `reporter.ts`, `cli.ts` and `config.ts`. `ci/` contains the CI engine, presets, impact selectors and the pytest schema plugin.
 
 ## License
 

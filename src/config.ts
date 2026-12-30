@@ -13,7 +13,7 @@ import type { PlaywrightTestConfig } from "@playwright/test";
 export function defineCadenceConfig(config: PlaywrightTestConfig): PlaywrightTestConfig {
   return defineConfig({
     ...config,
-    reporter: config.reporter ?? [["@infrasynth/cadence/reporter"]],
+    reporter: config.reporter ?? [["@infrasynth-org/cadence/reporter"]],
     use: {
       trace: "off",
       ...config.use,

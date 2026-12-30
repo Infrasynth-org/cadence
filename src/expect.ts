@@ -479,7 +479,7 @@ function createPageExpectation(raw: Page, negated: boolean, message: string | un
   };
 }
 
-const NEGATED = Symbol.for("@infrasynth/cadence.negated");
+const NEGATED = Symbol.for("@infrasynth-org/cadence.negated");
 
 function rawPageOf(value: unknown): Page | undefined {
   if (value && typeof value === "object" && (value as Record<symbol, unknown>)[RAW]) {

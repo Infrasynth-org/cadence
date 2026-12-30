@@ -5,7 +5,7 @@ import { createRequire } from "node:module";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const VERSION = "0.1.0";
+const VERSION = "0.2.0";
 const HERE = dirname(fileURLToPath(import.meta.url));
 
 interface CliIo {
@@ -176,7 +176,8 @@ function initCiCommand(args: string[], io: CliIo): number {
       !path.includes("__pycache__") &&
       !path.endsWith(".pyc") &&
       !path.endsWith("README.md") &&
-      !path.endsWith("workflow.forgejo.yml"),
+      !path.endsWith("workflow.forgejo.yml") &&
+      !path.endsWith("workflow.github.yml"),
   });
   const written: string[] = [`ci/cadence/ (${readdirCount(engineDir)} files)`];
   const wrapper = join(target, "ci", "run.mjs");
@@ -195,19 +196,28 @@ function initCiCommand(args: string[], io: CliIo): number {
     );
     written.push("ci/cadence.config.mjs");
   }
-  const workflow = join(target, ".forgejo", "workflows", "ci.yml");
+  const forgejo = existsSync(join(target, ".forgejo"));
+  const github = existsSync(join(target, ".github"));
+  // Prefer the host the repository already uses; default to GitHub Actions for
+  // a fresh public repository.
+  const workflow = forgejo && !github
+    ? join(target, ".forgejo", "workflows", "ci.yml")
+    : join(target, ".github", "workflows", "ci.yml");
+  const workflowTemplate = workflow.includes(".forgejo")
+    ? "workflow.forgejo.yml"
+    : "workflow.github.yml";
   if (!existsSync(workflow)) {
     mkdirSync(dirname(workflow), { recursive: true });
-    const template = readFileSync(join(source, "workflow.forgejo.yml"), "utf8").replaceAll(
+    const template = readFileSync(join(source, workflowTemplate), "utf8").replaceAll(
       "__CACHE_NAME__",
       basename(target).replace(/[^a-zA-Z0-9_-]+/g, "-"),
     );
     writeFileSync(workflow, template);
-    written.push(".forgejo/workflows/ci.yml");
+    written.push(workflow.startsWith(target) ? workflow.slice(target.length + 1) : workflow);
   }
   io.stdout(`Cadence CI installed in ${target}\n`);
   for (const item of written) io.stdout(`  wrote ${item}\n`);
-  io.stdout("Next: edit ci/cadence.config.mjs if the repository layout differs from frontend/ + backend/, and point the workflow at your runner label.\n");
+  io.stdout("Next: edit ci/cadence.config.mjs if the repository layout differs from frontend/ + backend/, and adjust the workflow runner/cache paths.\n");
   return 0;
 }
 
@@ -237,7 +247,7 @@ function doctorCommand(args: string[], io: CliIo): number {
       };
       const all = { ...manifest.dependencies, ...manifest.devDependencies };
       hasPlaywright = Boolean(all["@playwright/test"]);
-      hasCadence = Boolean(all["@infrasynth/cadence"] || all["cadence"]);
+      hasCadence = Boolean(all["@infrasynth-org/cadence"] || all["cadence"]);
     } catch {
       // ignore malformed manifest
     }
@@ -253,7 +263,7 @@ function doctorCommand(args: string[], io: CliIo): number {
     config,
     report: process.env.CADENCE_REPORT_PATH ?? ".cadence/last-run.json",
     hints: [
-      "Add `import { test, expect } from \"@infrasynth/cadence\"` to specs.",
+      "Add `import { test, expect } from \"@infrasynth-org/cadence\"` to specs.",
       "Expose window.__cadence { reset, open, reload, ready } in the e2e build for soft navigation.",
       "Without the bridge Cadence still runs, isolating each test in a fresh page.",
     ],
@@ -279,7 +289,7 @@ Usage:
   cadence init-ci [dir]                                Install the generic CI engine and starter config
   cadence version
 
-The runtime is opt-in per spec: import { test, expect } from "@infrasynth/cadence".
+The runtime is opt-in per spec: import { test, expect } from "@infrasynth-org/cadence".
 `,
   );
 }
