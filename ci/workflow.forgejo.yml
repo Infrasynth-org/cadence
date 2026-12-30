@@ -1,9 +1,10 @@
 name: CI
 
-# Generic Cadence CI workflow. Edit the runner label, cache path and any
-# private-package registry steps for the repository. The engine auto-detects
-# the frontend/ + backend/ (+ collab/) layout; add ci/cadence.config.mjs for
-# your own gates, e2e impact map and backend impact map.
+# Generic Cadence CI workflow. It runs on the shared Forgejo runner; a
+# repository with a dedicated Cadence runner can switch runs-on to that label
+# and CI_CACHE to a persistent /cache path. The engine auto-detects the common
+# frontend/ + backend/ (+ collab/) layout; add ci/cadence.config.mjs for custom
+# gates, an e2e impact map and a backend impact map.
 
 on:
   push:
@@ -24,20 +25,48 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  CI_CACHE: /cache/__CACHE_NAME__
+  CI_CACHE: /tmp/cadence-cache-__CACHE_NAME__
   CI_EVENT: ${{ github.event_name }}
   CI_BASE_REF: origin/${{ github.base_ref }}
   CI_BEFORE: ${{ github.event.before }}
   CI_FORCE_ALL: ${{ inputs.force_all }}
+  PATH: /tmp/cadence-cache-__CACHE_NAME__/bin:/usr/local/bin:/usr/local/sbin:/usr/bin:/bin:/usr/sbin:/sbin
 
 jobs:
   verify:
     name: Verify
-    runs-on: cadence
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24
+      - name: Configure Forgejo package registries
+        env:
+          FORGEJO_USERNAME: ${{ secrets.FORGEJO_USERNAME }}
+          FORGEJO_PACKAGE_TOKEN: ${{ secrets.FORGEJO_PACKAGE_READ_TOKEN || secrets.FORGEJO_PACKAGE_TOKEN }}
+        run: |
+          if [ -n "${FORGEJO_USERNAME:-}" ] && [ -n "${FORGEJO_PACKAGE_TOKEN:-}" ]; then
+            printf '%s\n' "//git.infrasynth.net/api/packages/moravak/npm/:_authToken=${FORGEJO_PACKAGE_TOKEN}" >> "$HOME/.npmrc"
+            printf 'UV_EXTRA_INDEX_URL=https://%s:%s@git.infrasynth.net/api/packages/moravak/pypi/simple/\n' "$FORGEJO_USERNAME" "$FORGEJO_PACKAGE_TOKEN" >> "$GITHUB_ENV"
+          fi
       - name: Verify
         run: node ci/run.mjs
+
+  ci-success:
+    name: CI success
+    runs-on: ubuntu-latest
+    if: always()
+    needs: [verify]
+    steps:
+      - name: Verify every required job passed
+        env:
+          VERIFY: ${{ needs.verify.result }}
+        run: |
+          case "$VERIFY" in
+            success|skipped) ;;
+            *) echo "::error::A required job finished as $VERIFY"; exit 1 ;;
+          esac

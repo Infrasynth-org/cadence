@@ -1,9 +1,8 @@
 name: CI
 
-# Generic Cadence CI workflow. GitHub-hosted runners have no persistent disk:
-# the cache paths here speed up a single job, while a self-hosted runner can
-# keep CI_CACHE on a persistent volume. Edit the cache path and add registry
-# setup for private packages.
+# Generic Cadence CI workflow for GitHub Actions. GitHub-hosted runners have
+# no persistent disk; a self-hosted runner can point CI_CACHE at a persistent
+# volume to reuse pnpm, uv, mypy and test-DB caches between jobs.
 
 on:
   push:
@@ -29,6 +28,7 @@ env:
   CI_BASE_REF: origin/${{ github.base_ref }}
   CI_BEFORE: ${{ github.event.before }}
   CI_FORCE_ALL: ${{ inputs.force_all }}
+  PATH: /home/runner/.cache/cadence/bin:/usr/local/bin:/usr/local/sbin:/usr/bin:/bin:/usr/sbin:/sbin
 
 jobs:
   verify:
@@ -44,3 +44,18 @@ jobs:
           node-version: 24
       - name: Verify
         run: node ci/run.mjs
+
+  ci-success:
+    name: CI success
+    runs-on: ubuntu-latest
+    if: always()
+    needs: [verify]
+    steps:
+      - name: Verify every required job passed
+        env:
+          VERIFY: ${{ needs.verify.result }}
+        run: |
+          case "$VERIFY" in
+            success|skipped) ;;
+            *) echo "::error::A required job finished as $VERIFY"; exit 1 ;;
+          esac
