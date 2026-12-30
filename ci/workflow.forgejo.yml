@@ -5,6 +5,10 @@ name: CI
 # and CI_CACHE to a persistent /cache path. The engine auto-detects the common
 # frontend/ + backend/ (+ collab/) layout; add ci/cadence.config.mjs for custom
 # gates, an e2e impact map and a backend impact map.
+#
+# Cadence gates include scripts/conformance.py and standards checks, pytest,
+# ruff, mypy, makemigrations --check --dry-run, and the frontend lint,
+# typecheck, test, locale, build and browser checks.
 
 on:
   push:
