@@ -1,0 +1,52 @@
+name: CI
+
+# Cadence runs its own CI through its CI engine. The job installs the
+# dependencies, then builds and tests the package; the aggregate below is the
+# stable required check.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CI_CACHE: /home/runner/.cache/cadence
+  CI_EVENT: ${{ github.event_name }}
+  CI_BASE_REF: origin/${{ github.base_ref }}
+  CI_BEFORE: ${{ github.event.before }}
+
+jobs:
+  verify:
+    name: Verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24
+      - name: Verify
+        run: node ci/run.mjs
+
+  ci-success:
+    name: CI success
+    runs-on: ubuntu-latest
+    if: always()
+    needs: [verify]
+    steps:
+      - name: Verify every required job passed
+        env:
+          VERIFY: ${{ needs.verify.result }}
+        run: |
+          case "$VERIFY" in
+            success|skipped) ;;
+            *) echo "::error::A required job finished as $VERIFY"; exit 1 ;;
+          esac
